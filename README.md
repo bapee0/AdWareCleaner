@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/logo.png" width="160" alt="AdWare Cleaner">
+  <img src="docs/logo.png" width="200" alt="AdWare Cleaner">
 </p>
 
 <h1 align="center">AdWare Cleaner</h1>
@@ -27,7 +27,7 @@ Limpiar un móvil así a mano significa entrar en **Ajustes > Aplicaciones** y r
 
 | Pestaña | Qué hace |
 |---|---|
-| **Detectar** | Escanea las apps instaladas por el usuario y muestra las sospechosas, clasificadas por riesgo, con su icono, paquete y fecha de instalación. Permite eliminarlas una a una o todas las de riesgo alto seguidas. |
+| **Detectar** | Escanea las apps instaladas por el usuario y muestra las sospechosas, clasificadas por riesgo y **agrupadas por día de instalación**, porque el adware suele llegar en cadena. En cada día muestra también las otras apps instaladas esa misma jornada, por si alguna de la cadena se ha escapado del filtro. Permite eliminarlas una a una o todas las de riesgo alto seguidas, y cuando el móvil queda limpio ofrece generar el informe directamente. |
 | **Rastrear** | Modo *"¿quién ha sido?"*: línea de tiempo de las apps que han abierto pantallas en los últimos 15 min, 1 h o 24 h. Si acaba de salir un anuncio, la app que lo lanzó aparece arriba del todo, aunque tenga un nombre inocente. |
 | **Historial** | Registro de todas las apps eliminadas con la herramienta, con fecha, hora y desde dónde se eliminaron (Escaneo o Rastreo). |
 | **Informe** | Genera un PDF con los datos del dispositivo, las apps eliminadas (indicando si se detectaron por escaneo o por rastreo) y las pendientes de revisar, listo para entregar al cliente. |
@@ -39,7 +39,10 @@ La detección replica el método manual de un técnico: **buscar palabras clave 
 - **Riesgo alto**: nombres que contienen *clean*, *clear*, *boost*, *junk*, *cooler*, *limpia*, *acelera*, o que empiezan por *#*.
 - **Revisar**: *pdf*, *qr*, *scanner*, *escáner*, *linterna*, *reader*, *document*, *recovery*, *recupera*... categorías donde abunda el adware pero también hay apps legítimas.
 
-Además destapa un truco habitual: apps que usan un **nombre de paquete de fabricante** (com.google, com.miui, com.samsung...) para pasar desapercibidas. Si una app así no está firmada por el fabricante ni vino con el móvil, se marca como suplantación.
+Además destapa dos trucos habituales, comprobando **firmas digitales** en lugar de nombres:
+
+- **Clones de apps del sistema**: la típica segunda "Galería" o "Teléfono" idéntica a la original. Si una app de usuario se llama igual que una app del sistema y no está firmada por ningún desarrollador del sistema, se marca como clon. La original nunca aparece, y una app legítima del mismo nombre (por ejemplo, el Teléfono de Google instalado desde Play) tampoco, porque comparte firma con apps del sistema. También detecta nombres equivalentes en otro idioma, como una "Gallery" falsa en un móvil en español.
+- **Suplantación de fabricante**: apps que usan un nombre de paquete de fabricante (com.google, com.miui, com.samsung...) para pasar desapercibidas sin estar firmadas por él ni haber venido con el móvil.
 
 Para evitar ruido:
 
@@ -67,7 +70,7 @@ Al terminar la limpieza, genera el informe y desinstala la herramienta (el histo
 | REQUEST_DELETE_PACKAGES | Abrir el diálogo de desinstalación |
 | PACKAGE_USAGE_STATS | Modo Rastrear (se concede a mano en ajustes) |
 
-No usa internet ni envía ningún dato fuera del dispositivo.
+No pide permiso de internet: no se conecta a nada, no envía ningún dato fuera del dispositivo y no lleva claves ni credenciales dentro. Aunque alguien desmonte el APK, no hay nada que sacar.
 
 ## Compilar desde el código
 
@@ -83,8 +86,8 @@ git clone https://github.com/bapee0/AdWareCleaner.git
 
 ```
 app/src/main/java/com/testing/adwarecleaner/
-├── Patterns.kt      # Listas de palabras, fabricantes y lista blanca
-├── Scanner.kt       # Lógica de detección
+├── Patterns.kt      # Listas de palabras, equivalencias de apps del sistema, fabricantes y lista blanca
+├── Scanner.kt       # Lógica de detección (nombres, firmas, clones)
 ├── Tracker.kt       # Modo Rastrear (registro de uso de Android)
 ├── HistoryStore.kt  # Historial de eliminaciones
 ├── PdfReport.kt     # Generación del informe PDF

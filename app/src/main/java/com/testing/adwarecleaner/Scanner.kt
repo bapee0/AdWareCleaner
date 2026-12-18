@@ -1,9 +1,13 @@
 package com.testing.adwarecleaner
 
 import android.content.Context
+import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.content.pm.Signature
 import android.os.Build
+import java.security.MessageDigest
+import java.text.Normalizer
 
 // Una app sospechosa encontrada en el escaneo
 data class Finding(
@@ -15,18 +19,33 @@ data class Finding(
     val tags: List<String> = emptyList(),   // información extra, NO cambia el riesgo
 )
 
-data class ScanResult(val findings: List<Finding>, val scannedCount: Int)
+// App de usuario que NO es sospechosa. Se usa para enseñar qué más se instaló
+// el mismo día que el adware (suele llegar en cadena).
+data class OtherApp(val name: String, val packageName: String, val installedAt: Long)
+
+data class ScanResult(
+    val findings: List<Finding>,
+    val scannedCount: Int,
+    val others: List<OtherApp> = emptyList(),
+)
 
 object Scanner {
 
     fun scan(context: Context): ScanResult {
+        val pm = context.packageManager
         val inspector = Inspector(context)
-        val userApps = context.packageManager.getInstalledApplications(0)
+        val userApps = pm.getInstalledApplications(0)
             .filter { !inspector.isSystem(it) && it.packageName != context.packageName }
         val findings = userApps
             .mapNotNull { inspector.inspect(it) }
             .sortedWith(compareBy<Finding> { it.risk }.thenBy { it.name.lowercase() })
-        return ScanResult(findings, userApps.size)
+
+        val flagged = findings.map { it.packageName }.toSet()
+        val others = userApps
+            .filter { it.packageName !in flagged && it.packageName !in Patterns.SAFE_PACKAGES }
+            .map { OtherApp(pm.getApplicationLabel(it).toString(), it.packageName, inspector.installedAt(it.packageName)) }
+
+        return ScanResult(findings, userApps.size, others)
     }
 
     fun isInstalled(context: Context, pkg: String): Boolean =
@@ -39,9 +58,20 @@ private val SYSTEM_DIRS = listOf("/system/", "/product/", "/vendor/", "/system_e
 
 private const val SETUP_WINDOW_MS = 24 * 60 * 60 * 1000L   // 24 h desde el primer arranque
 
+// "Galería " -> "galeria", "Mis Archivos" -> "misarchivos"
+private fun normalize(s: String): String =
+    Normalizer.normalize(s, Normalizer.Form.NFD)
+        .replace(Regex("\\p{Mn}+"), "")
+        .lowercase()
+        .filter { it.isLetterOrDigit() }
+
+// Nombre normalizado -> nombre del grupo de equivalencias (o null si no está en la tabla)
+private val SYNONYM_GROUP: Map<String, String> =
+    Patterns.SYSTEM_APP_SYNONYMS.flatMap { group -> group.map { it to group.first() } }.toMap()
+
 // Analiza apps. Se usa tanto en el escaneo como en el rastreo.
-// Decide por NOMBRE y PAQUETE contra las listas de Patterns.kt, y además
-// destapa apps que se disfrazan con un paquete de fabricante.
+// Decide por NOMBRE contra las listas de Patterns.kt, destapa apps que se disfrazan
+// con un paquete de fabricante y detecta clones de apps del sistema.
 class Inspector(private val context: Context) {
 
     private val pm = context.packageManager
@@ -61,7 +91,44 @@ class Inspector(private val context: Context) {
 
     private val originCache = HashMap<String, Origin>()
 
+    // Todas las entradas del menú de apps: paquete -> nombres que muestra
+    // (el nombre del icono puede no coincidir con el de la app)
+    private val launcherLabels: Map<String, List<String>> by lazy {
+        val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        runCatching { pm.queryIntentActivities(launcher, 0) }.getOrDefault(emptyList())
+            .groupBy({ it.activityInfo.packageName }, { it.loadLabel(pm).toString() })
+    }
+
+    // Nombres de las apps del sistema que tienen icono en el menú (Galería, Teléfono...):
+    // nombre normalizado -> nombre tal cual se ve
+    private val systemNames: Map<String, String> by lazy {
+        val out = HashMap<String, String>()
+        val system = realSystemApps.toSet()
+        launcherLabels.filterKeys { it in system }.forEach { (pkg, labels) ->
+            val appLabel = runCatching { pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString() }.getOrNull()
+            (labels + listOfNotNull(appLabel)).forEach { label ->
+                val n = normalize(label)
+                if (n.length >= 3) out.putIfAbsent(n, label.trim())
+            }
+        }
+        out
+    }
+
+    // Grupo de equivalencias -> nombre de la app del sistema de ese grupo
+    private val systemGroups: Map<String, String> by lazy {
+        val out = HashMap<String, String>()
+        systemNames.forEach { (n, label) -> SYNONYM_GROUP[n]?.let { out.putIfAbsent(it, label) } }
+        out
+    }
+
+    // Huellas de los certificados con los que están firmadas las apps del sistema
+    private val systemSigners: Set<String> by lazy {
+        realSystemApps.flatMap { signers(it) }.toSet()
+    }
+
     fun isSystem(info: ApplicationInfo): Boolean = origin(info) == Origin.SYSTEM
+
+    fun installedAt(pkg: String): Long = installTime(pkg)
 
     fun inspect(info: ApplicationInfo): Finding? {
         val pkg = info.packageName
@@ -71,10 +138,35 @@ class Inspector(private val context: Context) {
         val name = pm.getApplicationLabel(info).toString()
         val (risk, reason) = when (origin) {
             Origin.FAKE_VENDOR -> Risk.ALTO to "Se hace pasar por app del fabricante"
-            else -> classify(name, pkg) ?: return null
+            // Si coincide por varias vías, se queda la de más riesgo
+            else -> listOfNotNull(cloneOf(pkg, name), classify(name, pkg)).minByOrNull { it.first }
+                ?: return null
         }
 
         return Finding(name, pkg, risk, reason, installTime(pkg))
+    }
+
+    // ¿Se llama igual que una app del sistema sin estar firmada por nadie del sistema?
+    //  - Mismo nombre exacto (Galería = Galería): riesgo alto.
+    //  - Nombre equivalente en otro idioma (Gallery ~ Galería): revisar.
+    // Una app legítima con el mismo nombre (p. ej. el Teléfono de Google instalado
+    // desde Play en un Samsung) comparte firma con apps del sistema y no salta.
+    private fun cloneOf(pkg: String, name: String): Pair<Risk, String>? {
+        val names = (listOf(name) + (launcherLabels[pkg] ?: emptyList()))
+            .map { normalize(it) }
+            .filter { it.length >= 3 }
+            .distinct()
+        if (names.isEmpty()) return null
+
+        val exact = names.firstNotNullOfOrNull { systemNames[it] }
+        val similar = if (exact == null) names.firstNotNullOfOrNull { n -> SYNONYM_GROUP[n]?.let { systemGroups[it] } } else null
+        if (exact == null && similar == null) return null
+
+        // Solo se consultan las firmas si hay coincidencia de nombre (es lo más lento)
+        if (signers(pkg).any { it in systemSigners }) return null
+
+        return if (exact != null) Risk.ALTO to "Imita a una app del sistema: \"$exact\""
+        else Risk.MEDIO to "Nombre parecido a una app del sistema: \"$similar\""
     }
 
     // ¿Quién es realmente esta app?
@@ -114,7 +206,26 @@ class Inspector(private val context: Context) {
             .any { other -> runCatching { pm.checkSignatures(pkg, other) }.getOrNull() == match }
     }
 
-    // Devuelve (riesgo, motivo) según nombre/paquete, o null si no coincide nada.
+    // Huellas SHA-256 de los certificados que firman una app
+    @Suppress("DEPRECATION")
+    private fun signers(pkg: String): Set<String> = runCatching {
+        val sigs: Array<Signature> = if (Build.VERSION.SDK_INT >= 28) {
+            val info = pm.getPackageInfo(pkg, PackageManager.GET_SIGNING_CERTIFICATES).signingInfo
+            when {
+                info == null -> emptyArray()
+                info.hasMultipleSigners() -> info.apkContentsSigners ?: emptyArray()
+                else -> info.signingCertificateHistory ?: emptyArray()
+            }
+        } else {
+            pm.getPackageInfo(pkg, PackageManager.GET_SIGNATURES).signatures ?: emptyArray()
+        }
+        sigs.map { sha256(it.toByteArray()) }.toSet()
+    }.getOrDefault(emptySet())
+
+    private fun sha256(bytes: ByteArray): String =
+        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+    // Devuelve (riesgo, motivo) según el nombre, o null si no coincide nada.
     private fun classify(name: String, pkg: String): Pair<Risk, String>? {
         val n = name.trim()
 
@@ -143,6 +254,4 @@ class Inspector(private val context: Context) {
         if (Build.VERSION.SDK_INT >= 30) pm.getInstallSourceInfo(pkg).installingPackageName
         else pm.getInstallerPackageName(pkg)
     }.getOrNull()
-
-
 }

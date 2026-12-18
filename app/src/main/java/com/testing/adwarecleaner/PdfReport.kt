@@ -1,9 +1,12 @@
 package com.testing.adwarecleaner
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
 import android.net.Uri
@@ -35,18 +38,30 @@ fun androidVersion(): String = "Android ${Build.VERSION.RELEASE} (API ${Build.VE
 object PdfReport {
     fun write(context: Context, uri: Uri, data: ReportData) {
         val doc = PdfDocument()
+        // Logo del pingüino para la cabecera (reducido a 256 px, de sobra para el PDF)
+        val logo = runCatching {
+            BitmapFactory.decodeResource(
+                context.resources, R.drawable.ic_logo,
+                BitmapFactory.Options().apply { inSampleSize = 2 },
+            )
+        }.getOrNull()
         try {
-            ReportWriter(doc, data).render()
+            ReportWriter(doc, data, logo).render()
             val out = context.contentResolver.openOutputStream(uri)
                 ?: error("No se pudo abrir el archivo")
             out.use { doc.writeTo(it) }
         } finally {
             doc.close()
+            logo?.recycle()
         }
     }
 }
 
-private class ReportWriter(private val doc: PdfDocument, private val data: ReportData) {
+private class ReportWriter(
+    private val doc: PdfDocument,
+    private val data: ReportData,
+    private val logo: Bitmap?,
+) {
 
     // A4 en puntos
     private val w = 595
@@ -148,6 +163,11 @@ private class ReportWriter(private val doc: PdfDocument, private val data: Repor
         canvas.drawRect(0f, 0f, w.toFloat(), 92f, fill)
         canvas.drawText("Informe de limpieza de adware", m, 48f, pTitle)
         canvas.drawText("Generado el ${System.currentTimeMillis().fmt()}", m, 70f, pSub)
+        logo?.let {
+            val size = 72f
+            val left = w - m - size
+            canvas.drawBitmap(it, null, RectF(left, 10f, left + size, 10f + size), Paint(Paint.FILTER_BITMAP_FLAG))
+        }
         y = 125f
     }
 

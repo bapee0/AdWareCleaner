@@ -40,6 +40,29 @@ object Patterns {
         "recupera",     // recuperar, recuperación...
     )
 
+    // CLONES DE APPS DEL SISTEMA: además de las palabras de arriba, la app detecta
+    // apps de usuario que se llaman igual que una app del sistema (Galería, Teléfono...)
+    // y que NO están firmadas por ningún desarrollador del sistema.
+    // Esta tabla agrupa nombres equivalentes en varios idiomas, para pillar también
+    // una "Gallery" falsa en un móvil en español. Escríbelos sin tildes ni espacios.
+    // El primero de cada grupo es solo el nombre del grupo.
+    val SYSTEM_APP_SYNONYMS = listOf(
+        listOf("galeria", "gallery"),
+        listOf("telefono", "phone", "llamadas", "dialer"),
+        listOf("ajustes", "settings", "configuracion"),
+        listOf("mensajes", "messages", "sms"),
+        listOf("camara", "camera"),
+        listOf("contactos", "contacts"),
+        listOf("calculadora", "calculator"),
+        listOf("reloj", "clock"),
+        listOf("calendario", "calendar"),
+        listOf("archivos", "files", "misarchivos", "myfiles", "gestordearchivos", "filemanager"),
+        listOf("navegador", "browser", "internet"),
+        listOf("correo", "email", "mail"),
+        listOf("musica", "music"),
+        listOf("notas", "notes"),
+    )
+
     // Prefijos: solo cuentan si el NOMBRE VISIBLE empieza por ellos (riesgo alto).
     val NAME_PREFIXES = listOf(
         "#",

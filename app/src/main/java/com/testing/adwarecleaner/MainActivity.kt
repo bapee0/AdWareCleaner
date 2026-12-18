@@ -96,6 +96,7 @@ class MainActivity : ComponentActivity() {
             state = state.copy(
                 findings = result.findings,
                 scannedCount = result.scannedCount,
+                others = result.others,
                 lastScan = System.currentTimeMillis(),
                 hasScanned = true,
                 scanning = false,

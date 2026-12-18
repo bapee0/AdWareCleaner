@@ -3,7 +3,16 @@ package com.testing.adwarecleaner
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateIntAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -55,6 +64,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -69,6 +79,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.platform.LocalContext
@@ -101,6 +112,8 @@ data class UiState(
     val trace: List<TraceEntry> = emptyList(),
     val traceMinutes: Int = 15,
     val traceLoading: Boolean = false,
+    val others: List<OtherApp> = emptyList(),               // apps no sospechosas (para "mismo día")
+    val sessionStart: Long = System.currentTimeMillis(),     // para contar lo borrado en esta sesión
 )
 
 class Actions(
@@ -159,7 +172,7 @@ fun AppRoot(state: UiState, actions: Actions) {
     ) { padding ->
         Box(Modifier.padding(padding).fillMaxSize()) {
             when (tab) {
-                Tab.DETECTAR -> DetectScreen(state, actions)
+                Tab.DETECTAR -> DetectScreen(state, actions, onGoReport = { tab = Tab.INFORME })
                 Tab.RASTREAR -> TraceScreen(state, actions)
                 Tab.HISTORIAL -> HistoryScreen(state.history, actions.clearHistory)
                 Tab.INFORME -> ReportScreen(state, actions.writePdf)
@@ -196,20 +209,22 @@ private fun TopBar() {
 // =====================================================================
 
 @Composable
-private fun DetectScreen(state: UiState, actions: Actions) {
+private fun DetectScreen(state: UiState, actions: Actions, onGoReport: () -> Unit) {
     val high = state.findings.count { it.risk == Risk.ALTO }
     val medium = state.findings.count { it.risk == Risk.MEDIO }
     var filter by rememberSaveable { mutableStateOf<Risk?>(null) }
     val visible = state.findings.filter { filter == null || it.risk == filter }
+    val groups = remember(visible, state.others) { groupByDay(visible, state.others) }
+    val removedNow = state.history.count { it.removedAt >= state.sessionStart }
 
     LazyColumn(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        item { Hero(state, high, medium, actions.scan) }
+        item(key = "hero") { Hero(state, high, medium, actions.scan) }
 
         if (state.hasScanned) {
-            item {
+            item(key = "stats") {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     StatTile("Alto", high, RiskHigh, Modifier.weight(1f))
                     StatTile("Revisar", medium, RiskMedium, Modifier.weight(1f))
@@ -218,10 +233,10 @@ private fun DetectScreen(state: UiState, actions: Actions) {
             }
 
             if (high > 1) {
-                item {
+                item(key = "delete-all") {
                     Button(
                         onClick = actions.uninstallAllHigh,
-                        modifier = Modifier.fillMaxWidth().height(50.dp),
+                        modifier = Modifier.fillMaxWidth().height(50.dp).animateItem(),
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = RiskHigh.copy(alpha = 0.18f), contentColor = RiskHigh),
                     ) {
@@ -232,8 +247,20 @@ private fun DetectScreen(state: UiState, actions: Actions) {
                 }
             }
 
-            if (state.findings.isNotEmpty()) {
-                item {
+            if (state.findings.isEmpty()) {
+                item(key = "clean") {
+                    if (removedNow > 0) {
+                        CleanCard(removedNow, onGoReport, Modifier.animateItem())
+                    } else {
+                        EmptyState(
+                            title = "Todo limpio",
+                            text = "No se ha encontrado ninguna app sospechosa.",
+                            color = Ok,
+                        )
+                    }
+                }
+            } else {
+                item(key = "filters") {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Pill("Todas · ${state.findings.size}", filter == null) { filter = null }
                         Pill("Alto · $high", filter == Risk.ALTO, RiskHigh) { filter = Risk.ALTO }
@@ -242,7 +269,196 @@ private fun DetectScreen(state: UiState, actions: Actions) {
                 }
             }
 
-            items(visible, key = { it.packageName }) { f -> FindingCard(f) { actions.uninstall(it, Source.ESCANEO) } }
+            // Agrupadas por día de instalación: el adware suele llegar en cadena
+            for (g in groups) {
+                item(key = "day-${g.key}") { DayHeader(g, Modifier.animateItem()) }
+                items(g.findings, key = { it.packageName }) { f ->
+                    FindingCard(f, Modifier.animateItem()) { actions.uninstall(it, Source.ESCANEO) }
+                }
+                if (g.others.isNotEmpty()) {
+                    item(key = "others-${g.key}") {
+                        SameDayOthers(g.others, Modifier.animateItem()) { o ->
+                            actions.uninstall(
+                                Finding(o.name, o.packageName, Risk.MEDIO, "Instalada el mismo día que otras apps sospechosas", o.installedAt),
+                                Source.ESCANEO,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------- Agrupación por día ----------
+
+private data class DayGroup(
+    val key: String,
+    val label: String,
+    val findings: List<Finding>,
+    val others: List<OtherApp>,
+)
+
+private fun dayKey(t: Long): String = if (t > 0) t.fmt("yyyyMMdd") else "0"
+
+private fun dayLabel(t: Long): String {
+    if (t <= 0) return "Fecha de instalación desconocida"
+    val now = System.currentTimeMillis()
+    return when (dayKey(t)) {
+        dayKey(now) -> "Instaladas hoy"
+        dayKey(now - 86_400_000L) -> "Instaladas ayer"
+        else -> "Instaladas el ${t.fmt("dd/MM/yyyy")}"
+    }
+}
+
+private fun groupByDay(findings: List<Finding>, others: List<OtherApp>): List<DayGroup> {
+    val othersByDay = others.filter { it.installedAt > 0 }.groupBy { dayKey(it.installedAt) }
+    return findings.groupBy { dayKey(it.installedAt) }
+        .map { (key, list) ->
+            DayGroup(
+                key = key,
+                label = dayLabel(list.first().installedAt),
+                findings = list.sortedWith(compareBy<Finding> { it.risk }.thenBy { it.installedAt }),
+                others = if (key == "0") emptyList() else othersByDay[key].orEmpty().sortedBy { it.installedAt },
+            )
+        }
+        .sortedByDescending { it.key }   // lo más reciente arriba; "0" (sin fecha) al final
+}
+
+@Composable
+private fun DayHeader(g: DayGroup, modifier: Modifier = Modifier) {
+    Row(modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            g.label,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.weight(1f),
+        )
+        if (g.findings.size >= 2) {
+            Text(
+                "Posible cadena · ${g.findings.size} apps",
+                color = Accent,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(Accent.copy(alpha = 0.15f))
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+            )
+        } else {
+            Text(
+                "1 app",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+// Apps NO detectadas que se instalaron el mismo día: plegadas por defecto
+@Composable
+private fun SameDayOthers(others: List<OtherApp>, modifier: Modifier = Modifier, onUninstall: (OtherApp) -> Unit) {
+    var open by rememberSaveable { mutableStateOf(false) }
+    val shape = RoundedCornerShape(16.dp)
+    Column(
+        modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape),
+    ) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clickable { open = !open }
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    plural(others.size, "app más instalada ese día", "apps más instaladas ese día"),
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    "No coinciden con ningún patrón. Échales un vistazo por si son de la misma cadena.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Text(
+                if (open) "Ocultar" else "Ver",
+                color = Accent,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+        AnimatedVisibility(
+            visible = open,
+            enter = expandVertically(tween(250)) + fadeIn(tween(250)),
+            exit = shrinkVertically(tween(200)) + fadeOut(tween(200)),
+        ) {
+            Column(
+                Modifier.padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                others.forEach { o ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        AppIcon(o.packageName, o.name, size = 36.dp)
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                o.name, style = MaterialTheme.typography.titleSmall,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                "${o.installedAt.fmt("HH:mm")} · ${o.packageName}",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        DeleteButton(false) { onUninstall(o) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Aparece cuando ya no queda nada y en esta sesión se ha borrado algo
+@Composable
+private fun CleanCard(removed: Int, onReport: () -> Unit, modifier: Modifier = Modifier) {
+    val shape = RoundedCornerShape(20.dp)
+    Column(
+        modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(Brush.verticalGradient(listOf(Ok.copy(alpha = 0.18f), Color.Transparent)))
+            .border(1.dp, Ok.copy(alpha = 0.4f), shape)
+            .padding(20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text("¡Móvil limpio!", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Black, color = Ok)
+        Spacer(Modifier.height(4.dp))
+        Text(
+            plural(removed, "app eliminada", "apps eliminadas") + " en esta sesión",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(16.dp))
+        Button(
+            onClick = onReport,
+            modifier = Modifier.fillMaxWidth().height(52.dp),
+            shape = RoundedCornerShape(14.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = Ok, contentColor = Color.Black),
+        ) {
+            Icon(painterResource(R.drawable.ic_tab_report), contentDescription = null)
+            Spacer(Modifier.width(10.dp))
+            Text("Generar informe para el cliente", fontWeight = FontWeight.Bold)
         }
     }
 }
@@ -256,6 +472,16 @@ private fun Hero(state: UiState, high: Int, medium: Int, onScan: () -> Unit) {
         else -> Ok
     }
     val color by animateColorAsState(target, tween(700), label = "status")
+
+    // El pingüino da un saltito cuando el móvil queda limpio
+    val pop = remember { Animatable(1f) }
+    val clean = state.hasScanned && !state.scanning && high == 0 && medium == 0
+    LaunchedEffect(clean) {
+        if (clean) {
+            pop.snapTo(0.8f)
+            pop.animateTo(1f, spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium))
+        }
+    }
 
     val title = when {
         state.scanning -> "Analizando…"
@@ -273,7 +499,11 @@ private fun Hero(state: UiState, high: Int, medium: Int, onScan: () -> Unit) {
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
         Box(Modifier.size(250.dp), contentAlignment = Alignment.Center) {
             Radar(color, state.scanning, state.hasScanned, Modifier.fillMaxSize())
-            Image(painterResource(R.drawable.ic_logo), contentDescription = null, Modifier.size(150.dp))
+            Image(
+                painterResource(R.drawable.ic_logo),
+                contentDescription = null,
+                Modifier.size(172.dp).graphicsLayer { scaleX = pop.value; scaleY = pop.value },
+            )
         }
         Text(
             title,
@@ -390,15 +620,17 @@ private fun StatTile(label: String, value: Int, color: Color, modifier: Modifier
             .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(18.dp))
             .padding(horizontal = 14.dp, vertical = 12.dp),
     ) {
-        Text("$value", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Black, color = color)
+        val shown by animateIntAsState(value, tween(400), label = "stat")
+        Text("$shown", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Black, color = color)
         Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
 @Composable
-private fun FindingCard(f: Finding, onUninstall: (Finding) -> Unit) {
+private fun FindingCard(f: Finding, modifier: Modifier = Modifier, onUninstall: (Finding) -> Unit) {
     val riskColor = if (f.risk == Risk.ALTO) RiskHigh else RiskMedium
     Card(
+        modifier = modifier,
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
     ) {
@@ -433,7 +665,7 @@ private fun FindingCard(f: Finding, onUninstall: (Finding) -> Unit) {
                 Spacer(Modifier.height(12.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        if (f.installedAt > 0) "Instalada el ${f.installedAt.fmt("dd/MM/yyyy")}" else "",
+                        if (f.installedAt > 0) "Instalada a las ${f.installedAt.fmt("HH:mm")}" else "",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.weight(1f),
