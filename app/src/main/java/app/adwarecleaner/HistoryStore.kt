@@ -1,13 +1,14 @@
-package com.testing.adwarecleaner
+package app.adwarecleaner
 
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 
-// Desde qué pestaña se eliminó la app
+// Cómo se encontró la app que se eliminó
 enum class Source(val label: String) {
-    ESCANEO("Escaneo"),   // pestaña Detectar
-    RASTREO("Rastreo"),   // pestaña Rastrear
+    ESCANEO("Escaneo"),   // la detectó el análisis (pestaña Detectar)
+    RASTREO("Rastreo"),   // se eligió en la pestaña Rastrear
+    MANUAL("Manual"),     // no la detectó el análisis; se eligió a mano entre las del mismo día
 }
 
 // Una app que se ha eliminado desde esta herramienta
@@ -26,11 +27,26 @@ class HistoryStore(context: Context) {
 
     private val prefs = context.getSharedPreferences("historial", Context.MODE_PRIVATE)
 
-    fun load(): List<RemovedApp> {
-        val raw = prefs.getString(KEY, null) ?: return emptyList()
-        return runCatching {
-            val arr = JSONArray(raw)
-            (0 until arr.length()).map { i ->
+    fun load(): List<RemovedApp> = read(KEY)
+
+    fun add(item: RemovedApp) = write(KEY, load() + item)
+
+    fun clear() {
+        prefs.edit().remove(KEY).apply()
+    }
+
+    // Desinstalaciones pedidas y aún sin confirmar. Se guardan en disco para no
+    // perderlas si Android cierra la app con el diálogo abierto.
+    // En estas, removedAt es el momento en que se pidió.
+    fun loadRequested(): List<RemovedApp> = read(KEY_REQUESTED)
+
+    fun saveRequested(list: List<RemovedApp>) = write(KEY_REQUESTED, list)
+
+    private fun read(key: String): List<RemovedApp> {
+        val arr = runCatching { JSONArray(prefs.getString(key, null) ?: "[]") }.getOrNull() ?: return emptyList()
+        // Una entrada estropeada se salta; no se pierde el resto
+        return (0 until arr.length()).mapNotNull { i ->
+            runCatching {
                 val o = arr.getJSONObject(i)
                 RemovedApp(
                     name = o.getString("name"),
@@ -41,17 +57,11 @@ class HistoryStore(context: Context) {
                     // Las entradas antiguas no lo guardaban: se asume Escaneo
                     source = runCatching { Source.valueOf(o.optString("src")) }.getOrDefault(Source.ESCANEO),
                 )
-            }
-        }.getOrDefault(emptyList())
+            }.getOrNull()
+        }
     }
 
-    fun add(item: RemovedApp) = save(load() + item)
-
-    fun clear() {
-        prefs.edit().remove(KEY).apply()
-    }
-
-    private fun save(list: List<RemovedApp>) {
+    private fun write(key: String, list: List<RemovedApp>) {
         val arr = JSONArray()
         list.forEach {
             arr.put(
@@ -64,10 +74,11 @@ class HistoryStore(context: Context) {
                     .put("src", it.source.name)
             )
         }
-        prefs.edit().putString(KEY, arr.toString()).apply()
+        prefs.edit().putString(key, arr.toString()).apply()
     }
 
     private companion object {
         const val KEY = "items"
+        const val KEY_REQUESTED = "requested"
     }
 }

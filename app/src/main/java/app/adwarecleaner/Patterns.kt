@@ -1,4 +1,4 @@
-package com.testing.adwarecleaner
+package app.adwarecleaner
 
 // =====================================================================
 //  LISTAS DE DETECCIÓN — el único fichero que tendrás que tocar para
@@ -11,7 +11,7 @@ package com.testing.adwarecleaner
 object Patterns {
 
     // Se busca SOLO en el NOMBRE VISIBLE de la app (lo que ves en Ajustes > Aplicaciones),
-    // sin distinguir mayúsculas y en cualquier posición: "clean" pilla "Super Cleaner",
+    // sin distinguir mayúsculas ni tildes y en cualquier posición: "clean" pilla "Super Cleaner",
     // "CleanBoost" o "Phone Clean". Añade aquí las que te vayas encontrando.
 
     // RIESGO ALTO: casi siempre adware. Son las que borras sin pensarlo.
@@ -30,8 +30,7 @@ object Patterns {
         "pdf",
         "qr",
         "scanner",
-        "escáner",
-        "escaner",
+        "escaner",      // con o sin tilde: las tildes se ignoran
         "flashlight",
         "linterna",
         "reader",       // all reader, doc reader, file reader...

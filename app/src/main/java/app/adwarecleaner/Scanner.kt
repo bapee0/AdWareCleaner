@@ -1,4 +1,4 @@
-package com.testing.adwarecleaner
+package app.adwarecleaner
 
 import android.content.Context
 import android.content.Intent
@@ -7,7 +7,6 @@ import android.content.pm.PackageManager
 import android.content.pm.Signature
 import android.os.Build
 import java.security.MessageDigest
-import java.text.Normalizer
 
 // Una app sospechosa encontrada en el escaneo
 data class Finding(
@@ -58,16 +57,12 @@ private val SYSTEM_DIRS = listOf("/system/", "/product/", "/vendor/", "/system_e
 
 private const val SETUP_WINDOW_MS = 24 * 60 * 60 * 1000L   // 24 h desde el primer arranque
 
-// "Galería " -> "galeria", "Mis Archivos" -> "misarchivos"
-private fun normalize(s: String): String =
-    Normalizer.normalize(s, Normalizer.Form.NFD)
-        .replace(Regex("\\p{Mn}+"), "")
-        .lowercase()
-        .filter { it.isLetterOrDigit() }
-
 // Nombre normalizado -> nombre del grupo de equivalencias (o null si no está en la tabla)
 private val SYNONYM_GROUP: Map<String, String> =
     Patterns.SYSTEM_APP_SYNONYMS.flatMap { group -> group.map { it to group.first() } }.toMap()
+
+@Volatile
+private var cachedSystemSigners: Set<String>? = null
 
 // Analiza apps. Se usa tanto en el escaneo como en el rastreo.
 // Decide por NOMBRE contra las listas de Patterns.kt, destapa apps que se disfrazan
@@ -122,8 +117,9 @@ class Inspector(private val context: Context) {
     }
 
     // Huellas de los certificados con los que están firmadas las apps del sistema
+    // (se calculan una vez: es lo más lento y no cambia mientras la app está abierta)
     private val systemSigners: Set<String> by lazy {
-        realSystemApps.flatMap { signers(it) }.toSet()
+        cachedSystemSigners ?: realSystemApps.flatMap { signers(it) }.toSet().also { cachedSystemSigners = it }
     }
 
     fun isSystem(info: ApplicationInfo): Boolean = origin(info) == Origin.SYSTEM
@@ -139,7 +135,7 @@ class Inspector(private val context: Context) {
         val (risk, reason) = when (origin) {
             Origin.FAKE_VENDOR -> Risk.ALTO to "Se hace pasar por app del fabricante"
             // Si coincide por varias vías, se queda la de más riesgo
-            else -> listOfNotNull(cloneOf(pkg, name), classify(name, pkg)).minByOrNull { it.first }
+            else -> listOfNotNull(cloneOf(pkg, name), classifyName(name)).minByOrNull { it.first }
                 ?: return null
         }
 
@@ -163,7 +159,7 @@ class Inspector(private val context: Context) {
         if (exact == null && similar == null) return null
 
         // Solo se consultan las firmas si hay coincidencia de nombre (es lo más lento)
-        if (signers(pkg).any { it in systemSigners }) return null
+        if (signedBySystem(pkg)) return null
 
         return if (exact != null) Risk.ALTO to "Imita a una app del sistema: \"$exact\""
         else Risk.MEDIO to "Nombre parecido a una app del sistema: \"$similar\""
@@ -179,11 +175,10 @@ class Inspector(private val context: Context) {
         if (SYSTEM_DIRS.any { (info.sourceDir ?: "").startsWith(it) }) return@getOrPut Origin.SYSTEM
 
         // 2. Sin prefijo de fabricante -> app normal del usuario
-        val prefix = Patterns.VENDOR_PREFIXES.firstOrNull { pkg.startsWith(it) }
-            ?: return@getOrPut Origin.USER
+        if (Patterns.VENDOR_PREFIXES.none { pkg.startsWith(it) }) return@getOrPut Origin.USER
 
         // 3. Tiene prefijo de fabricante: hay que demostrarlo con algo infalsificable
-        if (sameSignatureAsVendor(pkg, prefix)) return@getOrPut Origin.SYSTEM
+        if (signedBySystem(pkg)) return@getOrPut Origin.SYSTEM
         val installed = installTime(pkg)
         if (firstBoot > 0 && installed > 0 && installed - firstBoot < SETUP_WINDOW_MS) return@getOrPut Origin.SYSTEM
 
@@ -195,16 +190,8 @@ class Inspector(private val context: Context) {
         Origin.FAKE_VENDOR
     }
 
-    // ¿Está firmada con la misma clave que alguna app de sistema de ese fabricante
-    // (o con la clave de la propia plataforma)?
-    private fun sameSignatureAsVendor(pkg: String, prefix: String): Boolean {
-        val match = PackageManager.SIGNATURE_MATCH
-        if (runCatching { pm.checkSignatures(pkg, "android") }.getOrNull() == match) return true
-        return realSystemApps
-            .filter { it.startsWith(prefix) && it != pkg }
-            .take(10)
-            .any { other -> runCatching { pm.checkSignatures(pkg, other) }.getOrNull() == match }
-    }
+    // ¿La firma alguien que también firma apps del sistema de este móvil?
+    private fun signedBySystem(pkg: String): Boolean = signers(pkg).any { it in systemSigners }
 
     // Huellas SHA-256 de los certificados que firman una app
     @Suppress("DEPRECATION")
@@ -224,27 +211,6 @@ class Inspector(private val context: Context) {
 
     private fun sha256(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
-
-    // Devuelve (riesgo, motivo) según el nombre, o null si no coincide nada.
-    private fun classify(name: String, pkg: String): Pair<Risk, String>? {
-        val n = name.trim()
-
-        Patterns.NAME_PREFIXES.firstOrNull { n.startsWith(it) }
-            ?.let { return Risk.ALTO to "El nombre empieza por \"$it\"" }
-
-        Patterns.HIGH.firstOrNull { hit(n, pkg, it) }
-            ?.let { return Risk.ALTO to "Coincide con \"$it\"" }
-
-        Patterns.MEDIUM.firstOrNull { hit(n, pkg, it) }
-            ?.let { return Risk.MEDIO to "Categoría habitual de adware: \"$it\"" }
-
-        return null
-    }
-
-    // Solo el nombre visible: el paquete da falsos positivos
-    @Suppress("UNUSED_PARAMETER")
-    private fun hit(name: String, pkg: String, pattern: String): Boolean =
-        name.contains(pattern, ignoreCase = true)
 
     private fun installTime(pkg: String): Long =
         runCatching { pm.getPackageInfo(pkg, 0).firstInstallTime }.getOrDefault(0L)

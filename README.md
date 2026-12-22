@@ -28,9 +28,9 @@ Limpiar un móvil así a mano significa entrar en **Ajustes > Aplicaciones** y r
 | Pestaña | Qué hace |
 |---|---|
 | **Detectar** | Escanea las apps instaladas por el usuario y muestra las sospechosas, clasificadas por riesgo y **agrupadas por día de instalación**, porque el adware suele llegar en cadena. En cada día muestra también las otras apps instaladas esa misma jornada, por si alguna de la cadena se ha escapado del filtro. Permite eliminarlas una a una o todas las de riesgo alto seguidas, y cuando el móvil queda limpio ofrece generar el informe directamente. |
-| **Rastrear** | Modo *"¿quién ha sido?"*: línea de tiempo de las apps que han abierto pantallas en los últimos 15 min, 1 h o 24 h. Si acaba de salir un anuncio, la app que lo lanzó aparece arriba del todo, aunque tenga un nombre inocente. |
-| **Historial** | Registro de todas las apps eliminadas con la herramienta, con fecha, hora y desde dónde se eliminaron (Escaneo o Rastreo). |
-| **Informe** | Genera un PDF con los datos del dispositivo, las apps eliminadas (indicando si se detectaron por escaneo o por rastreo) y las pendientes de revisar, listo para entregar al cliente. |
+| **Rastrear** | Modo *"¿quién ha sido?"*: línea de tiempo de las apps que han abierto pantallas en los últimos 15 min, 1 h o 24 h. Si acaba de salir un anuncio, la app que lo lanzó suele aparecer arriba del todo, aunque tenga un nombre inocente. También lista las apps que pueden dibujar encima de otras, porque los anuncios mostrados así no salen en la línea de tiempo. |
+| **Historial** | Registro de todas las apps eliminadas con la herramienta, con fecha, hora y cómo se encontraron (Escaneo, Rastreo o Manual). |
+| **Informe** | Genera un PDF con los datos del dispositivo, las apps eliminadas (indicando cómo se encontró cada una) y las pendientes de revisar, listo para entregar al cliente. |
 
 ## Cómo detecta
 
@@ -58,7 +58,7 @@ Todas las listas están en un único fichero, **Patterns.kt**, para ajustarlas s
 2. Ábrelo en el móvil y permite la instalación desde origen desconocido.
 3. Si Play Protect avisa, elige *Instalar de todos modos*.
 
-Para el modo **Rastrear**, la primera vez hay que conceder el permiso de *acceso de uso*: la propia app lleva a la pantalla de ajustes correspondiente.
+Para el modo **Rastrear**, la primera vez hay que conceder el permiso de *acceso de uso*: la propia app lleva a la pantalla de ajustes correspondiente. En Android 15 o superior puede que antes haya que elegir *Permitir ajustes restringidos* en la ficha de la app; la app explica cómo.
 
 Al terminar la limpieza, genera el informe y desinstala la herramienta (el historial se borra con ella).
 
@@ -70,7 +70,7 @@ Al terminar la limpieza, genera el informe y desinstala la herramienta (el histo
 | REQUEST_DELETE_PACKAGES | Abrir el diálogo de desinstalación |
 | PACKAGE_USAGE_STATS | Modo Rastrear (se concede a mano en ajustes) |
 
-No pide permiso de internet: no se conecta a nada, no envía ningún dato fuera del dispositivo y no lleva claves ni credenciales dentro. Aunque alguien desmonte el APK, no hay nada que sacar.
+No pide permiso de internet: no se conecta a nada, no envía ningún dato fuera del dispositivo y no lleva claves ni credenciales dentro. Aunque alguien desmonte el APK, no hay nada que sacar. El historial también queda excluido de las copias de seguridad de Android.
 
 ## Compilar desde el código
 
@@ -82,18 +82,22 @@ git clone https://github.com/bapee0/AdWareCleaner.git
 
 Ábrelo en Android Studio, espera a que sincronice Gradle y pulsa **Run**. Para generar un APK instalable: **Build > Generate Signed App Bundle or APK > APK > release**.
 
+Cada cambio se compila y se prueba solo con GitHub Actions.
+
 ## Estructura
 
 ```
-app/src/main/java/com/testing/adwarecleaner/
+app/src/main/java/app/adwarecleaner/
 ├── Patterns.kt      # Listas de palabras, equivalencias de apps del sistema, fabricantes y lista blanca
 ├── Scanner.kt       # Lógica de detección (nombres, firmas, clones)
+├── TextMatch.kt     # Comparación de nombres (tildes, caracteres invisibles, letras disfrazadas)
 ├── Tracker.kt       # Modo Rastrear (registro de uso de Android)
 ├── HistoryStore.kt  # Historial de eliminaciones
 ├── PdfReport.kt     # Generación del informe PDF
 ├── Screens.kt       # Interfaz (Jetpack Compose)
 ├── Theme.kt         # Colores y tema
-└── MainActivity.kt  # Une todo
+├── MainViewModel.kt # Estado y lógica de la app
+└── MainActivity.kt  # Conecta la interfaz con Android
 ```
 
 ## Aviso

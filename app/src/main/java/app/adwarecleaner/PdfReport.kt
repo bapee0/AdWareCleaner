@@ -1,4 +1,4 @@
-package com.testing.adwarecleaner
+package app.adwarecleaner
 
 import android.content.Context
 import android.graphics.Bitmap
@@ -119,22 +119,22 @@ private class ReportWriter(
             line("No se ha eliminado ninguna app con esta herramienta.")
         } else {
             table(
-                headers = listOf("Nombre", "Paquete", "Detectada en", "Eliminada"),
+                headers = listOf("Nombre", "Paquete", "Origen", "Eliminada"),
                 rows = data.removed.sortedBy { it.removedAt }.map {
                     TRow(
                         listOf(it.name, it.packageName, it.source.label, it.removedAt.fmt("dd/MM HH:mm")),
-                        c2 = if (it.source == Source.ESCANEO) accent else blue,
+                        c2 = sourceColor(it.source),
                         c3 = green,
                     )
                 }
             )
-            legend()
+            legend(data.removed.map { it.source }.toSet())
         }
 
         section("Detectadas sin eliminar (${data.pending.size})")
         when {
             !data.scanned -> line("No se ha realizado ningún análisis en esta sesión.")
-            data.pending.isEmpty() -> line("Ninguna. El dispositivo ha quedado limpio según el último análisis.")
+            data.pending.isEmpty() -> line("Ninguna. En el último análisis no quedaban apps sospechosas según los criterios de esta herramienta.")
             else -> table(
                 headers = listOf("Nombre", "Paquete", "Riesgo", "Instalada"),
                 rows = data.pending.map {
@@ -175,10 +175,13 @@ private class ReportWriter(
         kv("Cliente", data.client.ifBlank { "-" })
         kv("Dispositivo", deviceName())
         kv("Sistema", androidVersion())
-        val bySource = data.removed.groupingBy { it.source }.eachCount()
-        val detail = if (data.removed.isEmpty()) "" else
-            " (${bySource[Source.ESCANEO] ?: 0} por escaneo, ${bySource[Source.RASTREO] ?: 0} por rastreo)"
-        kv("Resultado", "${data.removed.size} eliminadas$detail · ${data.pending.size} pendientes de revisar")
+        val removed = data.removed.size
+        val pending = when {
+            !data.scanned -> "sin analizar"
+            data.pending.size == 1 -> "1 pendiente de revisar"
+            else -> "${data.pending.size} pendientes de revisar"
+        }
+        kv("Resultado", (if (removed == 1) "1 eliminada" else "$removed eliminadas") + " · " + pending)
         y += 6f
     }
 
@@ -247,13 +250,24 @@ private class ReportWriter(
     }
 
     // Explica al cliente qué significa cada origen
-    private fun legend() {
-        ensure(30f)
+    private fun legend(used: Set<Source>) {
+        ensure(12f * used.size + 6f)
         y += 2f
-        canvas.drawText("Escaneo: detectada automáticamente por su nombre.", m, y, pSmall)
-        y += 12f
-        canvas.drawText("Rastreo: identificada por su actividad reciente en el dispositivo (p. ej., la app que mostraba anuncios).", m, y, pSmall)
-        y += 10f
+        Source.entries.filter { it in used }.forEach {
+            val meaning = when (it) {
+                Source.ESCANEO -> "detectada automáticamente por el análisis (nombre o firma digital)."
+                Source.RASTREO -> "elegida por el técnico en la pestaña de actividad reciente y permisos."
+                Source.MANUAL -> "elegida por el técnico; se instaló el mismo día que otras sospechosas."
+            }
+            canvas.drawText("${it.label}: $meaning", m, y, pSmall)
+            y += 12f
+        }
+    }
+
+    private fun sourceColor(s: Source): Int = when (s) {
+        Source.ESCANEO -> accent
+        Source.RASTREO -> blue
+        Source.MANUAL -> amber
     }
 
     private fun tableHeader(headers: List<String>) {

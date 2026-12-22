@@ -4,17 +4,17 @@ plugins {
 }
 
 android {
-    namespace = "com.testing.adwarecleaner"
+    namespace = "app.adwarecleaner"
     compileSdk {
         version = release(37)
     }
 
     defaultConfig {
-        applicationId = "com.testing.adwarecleaner"
+        applicationId = "app.adwarecleaner"
         minSdk = 26
         targetSdk = 37
-        versionCode = 4
-        versionName = "1.3"
+        versionCode = 5
+        versionName = "1.4"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

@@ -1,10 +1,14 @@
-package com.testing.adwarecleaner
+package app.adwarecleaner
 
+import android.Manifest
 import android.app.AppOpsManager
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Process
 import android.provider.Settings
@@ -39,6 +43,41 @@ object Tracker {
             Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         )
     }
+
+    // Ficha de esta app en Ajustes: ahí está "Permitir ajustes restringidos" (Android 15+)
+    fun openAppInfo(context: Context) {
+        context.startActivity(
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+    }
+
+    // Apps de usuario que pueden dibujar encima de las demás. Un anuncio mostrado así
+    // no abre ninguna pantalla y NO sale en la línea de tiempo. Es solo informativo:
+    // muchas apps legítimas tienen este permiso.
+    fun overlayApps(context: Context): List<OtherApp> {
+        val pm = context.packageManager
+        val ops = context.getSystemService(AppOpsManager::class.java)
+        val inspector = Inspector(context)
+        return pm.getInstalledApplications(0)
+            .filter { it.packageName != context.packageName && it.packageName !in Patterns.SAFE_PACKAGES }
+            .filter { canOverlay(pm, ops, it) && !inspector.isSystem(it) }
+            .map { OtherApp(pm.getApplicationLabel(it).toString(), it.packageName, inspector.installedAt(it.packageName)) }
+            .sortedByDescending { it.installedAt }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun canOverlay(pm: PackageManager, ops: AppOpsManager, info: ApplicationInfo): Boolean = runCatching {
+        val op = AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW
+        val mode = if (Build.VERSION.SDK_INT >= 29) ops.unsafeCheckOpNoThrow(op, info.uid, info.packageName)
+        else ops.checkOpNoThrow(op, info.uid, info.packageName)
+        when (mode) {
+            AppOpsManager.MODE_ALLOWED -> true
+            AppOpsManager.MODE_DEFAULT ->
+                pm.checkPermission(Manifest.permission.SYSTEM_ALERT_WINDOW, info.packageName) == PackageManager.PERMISSION_GRANTED
+            else -> false
+        }
+    }.getOrDefault(false)
 
     @Suppress("DEPRECATION")
     fun recent(context: Context, minutes: Int): List<TraceEntry> {

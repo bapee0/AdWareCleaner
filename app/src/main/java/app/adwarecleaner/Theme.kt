@@ -1,4 +1,4 @@
-package com.testing.adwarecleaner
+package app.adwarecleaner
 
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme

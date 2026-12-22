@@ -1,6 +1,7 @@
-package com.testing.adwarecleaner
+package app.adwarecleaner
 
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -112,6 +113,7 @@ data class UiState(
     val trace: List<TraceEntry> = emptyList(),
     val traceMinutes: Int = 15,
     val traceLoading: Boolean = false,
+    val overlays: List<OtherApp> = emptyList(),             // apps que pueden dibujar encima de otras
     val others: List<OtherApp> = emptyList(),               // apps no sospechosas (para "mismo día")
     val sessionStart: Long = System.currentTimeMillis(),     // para contar lo borrado en esta sesión
 )
@@ -123,6 +125,7 @@ class Actions(
     val clearHistory: () -> Unit,
     val writePdf: (Uri, String, String) -> Unit,
     val openUsageSettings: () -> Unit,
+    val openAppInfo: () -> Unit,
     val refreshTrace: () -> Unit,
     val setTraceMinutes: (Int) -> Unit,
 )
@@ -213,7 +216,9 @@ private fun DetectScreen(state: UiState, actions: Actions, onGoReport: () -> Uni
     val high = state.findings.count { it.risk == Risk.ALTO }
     val medium = state.findings.count { it.risk == Risk.MEDIO }
     var filter by rememberSaveable { mutableStateOf<Risk?>(null) }
-    val visible = state.findings.filter { filter == null || it.risk == filter }
+    // Si ya no queda ninguna del filtro elegido, se vuelven a enseñar todas
+    val active = filter?.takeIf { r -> state.findings.any { it.risk == r } }
+    val visible = state.findings.filter { active == null || it.risk == active }
     val groups = remember(visible, state.others) { groupByDay(visible, state.others) }
     val removedNow = state.history.count { it.removedAt >= state.sessionStart }
 
@@ -262,9 +267,9 @@ private fun DetectScreen(state: UiState, actions: Actions, onGoReport: () -> Uni
             } else {
                 item(key = "filters") {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Pill("Todas · ${state.findings.size}", filter == null) { filter = null }
-                        Pill("Alto · $high", filter == Risk.ALTO, RiskHigh) { filter = Risk.ALTO }
-                        Pill("Revisar · $medium", filter == Risk.MEDIO, RiskMedium) { filter = Risk.MEDIO }
+                        Pill("Todas · ${state.findings.size}", active == null) { filter = null }
+                        Pill("Alto · $high", active == Risk.ALTO, RiskHigh) { filter = Risk.ALTO }
+                        Pill("Revisar · $medium", active == Risk.MEDIO, RiskMedium) { filter = Risk.MEDIO }
                     }
                 }
             }
@@ -277,10 +282,16 @@ private fun DetectScreen(state: UiState, actions: Actions, onGoReport: () -> Uni
                 }
                 if (g.others.isNotEmpty()) {
                     item(key = "others-${g.key}") {
-                        SameDayOthers(g.others, Modifier.animateItem()) { o ->
+                        AppFold(
+                            title = plural(g.others.size, "app más instalada ese día", "apps más instaladas ese día"),
+                            text = "No coinciden con ningún patrón. Échales un vistazo por si son de la misma cadena.",
+                            apps = g.others,
+                            timePattern = "HH:mm",
+                            modifier = Modifier.animateItem(),
+                        ) { o ->
                             actions.uninstall(
                                 Finding(o.name, o.packageName, Risk.MEDIO, "Instalada el mismo día que otras apps sospechosas", o.installedAt),
-                                Source.ESCANEO,
+                                Source.MANUAL,
                             )
                         }
                     }
@@ -355,9 +366,16 @@ private fun DayHeader(g: DayGroup, modifier: Modifier = Modifier) {
     }
 }
 
-// Apps NO detectadas que se instalaron el mismo día: plegadas por defecto
+// Lista plegada de apps que no están marcadas como sospechosas
 @Composable
-private fun SameDayOthers(others: List<OtherApp>, modifier: Modifier = Modifier, onUninstall: (OtherApp) -> Unit) {
+private fun AppFold(
+    title: String,
+    text: String,
+    apps: List<OtherApp>,
+    timePattern: String,
+    modifier: Modifier = Modifier,
+    onUninstall: (OtherApp) -> Unit,
+) {
     var open by rememberSaveable { mutableStateOf(false) }
     val shape = RoundedCornerShape(16.dp)
     Column(
@@ -375,12 +393,12 @@ private fun SameDayOthers(others: List<OtherApp>, modifier: Modifier = Modifier,
         ) {
             Column(Modifier.weight(1f)) {
                 Text(
-                    plural(others.size, "app más instalada ese día", "apps más instaladas ese día"),
+                    title,
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.SemiBold,
                 )
                 Text(
-                    "No coinciden con ningún patrón. Échales un vistazo por si son de la misma cadena.",
+                    text,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -402,7 +420,7 @@ private fun SameDayOthers(others: List<OtherApp>, modifier: Modifier = Modifier,
                 Modifier.padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                others.forEach { o ->
+                apps.forEach { o ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         AppIcon(o.packageName, o.name, size = 36.dp)
                         Spacer(Modifier.width(10.dp))
@@ -412,7 +430,7 @@ private fun SameDayOthers(others: List<OtherApp>, modifier: Modifier = Modifier,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                "${o.installedAt.fmt("HH:mm")} · ${o.packageName}",
+                                "${o.installedAt.fmt(timePattern)} · ${o.packageName}",
                                 style = MaterialTheme.typography.bodySmall,
                                 fontFamily = FontFamily.Monospace,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -684,7 +702,7 @@ private fun FindingCard(f: Finding, modifier: Modifier = Modifier, onUninstall: 
 @Composable
 private fun TraceScreen(state: UiState, actions: Actions) {
     if (!state.usageAccess) {
-        AccessRequest(actions.openUsageSettings)
+        AccessRequest(actions.openUsageSettings, actions.openAppInfo)
         return
     }
 
@@ -708,7 +726,7 @@ private fun TraceScreen(state: UiState, actions: Actions) {
                 Spacer(Modifier.height(4.dp))
                 Text(
                     "Cuando salga un anuncio a pantalla completa, ciérralo y abre esta pestaña: " +
-                        "la app que lo lanzó aparecerá arriba del todo.",
+                        "la app que lo lanzó suele aparecer arriba del todo.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -738,6 +756,22 @@ private fun TraceScreen(state: UiState, actions: Actions) {
             }
         }
 
+        if (state.overlays.isNotEmpty()) {
+            item(key = "overlays") {
+                AppFold(
+                    title = plural(state.overlays.size, "app puede dibujar encima de otras", "apps pueden dibujar encima de otras"),
+                    text = "Un anuncio mostrado así no sale en la línea de tiempo. Muchas son legítimas: míralas solo si no aparece la culpable.",
+                    apps = state.overlays,
+                    timePattern = "dd/MM/yy",
+                ) { o ->
+                    actions.uninstall(
+                        Finding(o.name, o.packageName, Risk.MEDIO, "Puede dibujar encima de otras apps", o.installedAt),
+                        Source.RASTREO,
+                    )
+                }
+            }
+        }
+
         if (entries.isEmpty() && !state.traceLoading) {
             item {
                 EmptyState(
@@ -755,9 +789,9 @@ private fun TraceScreen(state: UiState, actions: Actions) {
 }
 
 @Composable
-private fun AccessRequest(onOpen: () -> Unit) {
+private fun AccessRequest(onOpen: () -> Unit, onAppInfo: () -> Unit) {
     Column(
-        Modifier.fillMaxSize().padding(24.dp),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
@@ -785,6 +819,22 @@ private fun AccessRequest(onOpen: () -> Unit) {
             shape = RoundedCornerShape(16.dp),
             colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Color.White),
         ) { Text("Abrir ajustes", fontWeight = FontWeight.Bold) }
+
+        // Android 15 bloquea este permiso en apps instaladas desde un APK
+        if (Build.VERSION.SDK_INT >= 35) {
+            Spacer(Modifier.height(24.dp))
+            Text("¿No te deja activarlo?", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Si sale \"Ajuste restringido\", abre la ficha de la app, toca el menú de tres puntos y elige " +
+                    "\"Permitir ajustes restringidos\". Luego vuelve aquí y actívalo. Esa opción solo aparece " +
+                    "después de haberlo intentado una vez.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+            TextButton(onClick = onAppInfo) { Text("Abrir ficha de la app", color = Accent) }
+        }
     }
 }
 
@@ -1090,10 +1140,14 @@ private fun RiskBadge(risk: Risk) {
     )
 }
 
-// Desde dónde se eliminó: Escaneo (pestaña Detectar) o Rastreo
+// Cómo se encontró: Escaneo, Rastreo o Manual
 @Composable
 private fun SourceBadge(source: Source) {
-    val c = if (source == Source.ESCANEO) Accent else Color(0xFF64B5F6)
+    val c = when (source) {
+        Source.ESCANEO -> Accent
+        Source.RASTREO -> Color(0xFF64B5F6)
+        Source.MANUAL -> RiskMedium
+    }
     Text(
         source.label.uppercase(),
         color = c,
