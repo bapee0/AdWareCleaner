@@ -1,0 +1,38 @@
+name: Emulador
+on:
+  push:
+    branches: [prueba-emulador]
+permissions:
+  contents: read
+jobs:
+  probar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "21", cache: gradle }
+      - name: KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Compilar app y señuelos
+        run: |
+          mkdir -p /tmp/apks
+          bash ./gradlew -q assembleDebug && cp app/build/outputs/apk/debug/app-debug.apk /tmp/apks/real.apk
+          B=app/build.gradle.kts; X=app/src/main/res/values/strings.xml
+          mk() { git checkout -q $B $X app/src/main/AndroidManifest.xml; sed -i "s/applicationId = \"app.adwarecleaner\"/applicationId = \"$1\"/" $B; sed -i "s/>AdWareCleaner</>$2</" $X; [ -z "$4" ] || python3 -c "
+          p='app/src/main/AndroidManifest.xml';s=open(p).read()
+          i=s.index('<activity');s=s[:i]+s[i:].replace('android:label=\"@string/app_name\"','android:label=\"$4\"',1);open(p,'w').write(s)"; bash ./gradlew -q assembleDebug && cp app/build/outputs/apk/debug/app-debug.apk /tmp/apks/$3.apk; }
+          mk com.fake.cleaner "Super Cleaner" d1
+          mk com.fake.boost "Phone Boost" d2
+          mk com.fake.ajustes "Settings" d3
+          mk com.fake.oculta "Utils" d4 "Phone Cleaner"
+          mk com.fake.normal "Mi Agenda" d5
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          script: python3 .github/prueba.py
