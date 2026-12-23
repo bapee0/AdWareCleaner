@@ -57,12 +57,57 @@ private val SYSTEM_DIRS = listOf("/system/", "/product/", "/vendor/", "/system_e
 
 private const val SETUP_WINDOW_MS = 24 * 60 * 60 * 1000L   // 24 h desde el primer arranque
 
-// Nombre normalizado -> nombre del grupo de equivalencias (o null si no está en la tabla)
-private val SYNONYM_GROUP: Map<String, String> =
-    Patterns.SYSTEM_APP_SYNONYMS.flatMap { group -> group.map { it to group.first() } }.toMap()
+// Datos de las apps del sistema. Son lentos de calcular y no cambian mientras la app
+// está abierta, así que se calculan una sola vez.
+private class SystemData(private val pm: PackageManager) {
 
-@Volatile
-private var cachedSystemSigners: Set<String>? = null
+    // Apps de sistema "de verdad" (no se pueden falsificar sin root)
+    val packages: Set<String> = pm.getInstalledApplications(0)
+        .filter { (it.flags and ApplicationInfo.FLAG_SYSTEM) != 0 }
+        .map { it.packageName }
+        .toSet()
+
+    // Momento aproximado de la configuración inicial del móvil: la instalación más
+    // antigua con fecha real entre las apps de sistema (algunos móviles ponen 2009
+    // como fecha ficticia a las de sistema, esas se ignoran).
+    val firstBoot: Long by lazy {
+        packages.map { pm.installTime(it) }
+            .filter { it > 1_262_304_000_000L }   // posterior a 2010
+            .minOrNull() ?: 0L
+    }
+
+    // Huellas de los certificados con los que están firmadas las apps del sistema
+    val signers: Set<String> by lazy { packages.flatMap { pm.signers(it) }.toSet() }
+
+    companion object {
+        private var instance: SystemData? = null
+
+        @Synchronized
+        fun get(pm: PackageManager): SystemData = instance ?: SystemData(pm).also { instance = it }
+    }
+}
+
+private fun PackageManager.installTime(pkg: String): Long =
+    runCatching { getPackageInfo(pkg, 0).firstInstallTime }.getOrDefault(0L)
+
+// Huellas SHA-256 de los certificados que firman una app
+@Suppress("DEPRECATION")
+private fun PackageManager.signers(pkg: String): Set<String> = runCatching {
+    val sigs: Array<Signature> = if (Build.VERSION.SDK_INT >= 28) {
+        val info = getPackageInfo(pkg, PackageManager.GET_SIGNING_CERTIFICATES).signingInfo
+        when {
+            info == null -> emptyArray()
+            info.hasMultipleSigners() -> info.apkContentsSigners ?: emptyArray()
+            else -> info.signingCertificateHistory ?: emptyArray()
+        }
+    } else {
+        getPackageInfo(pkg, PackageManager.GET_SIGNATURES).signatures ?: emptyArray()
+    }
+    sigs.map { sha256(it.toByteArray()) }.toSet()
+}.getOrDefault(emptySet())
+
+private fun sha256(bytes: ByteArray): String =
+    MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
 // Analiza apps. Se usa tanto en el escaneo como en el rastreo.
 // Decide por NOMBRE contra las listas de Patterns.kt, destapa apps que se disfrazan
@@ -71,18 +116,7 @@ class Inspector(private val context: Context) {
 
     private val pm = context.packageManager
 
-    // Apps de sistema "de verdad" (no se pueden falsificar sin root)
-    private val realSystemApps: List<String> = pm.getInstalledApplications(0)
-        .filter { (it.flags and ApplicationInfo.FLAG_SYSTEM) != 0 }
-        .map { it.packageName }
-
-    // Momento aproximado de la configuración inicial del móvil: la instalación más
-    // antigua con fecha real entre las apps de sistema (algunos móviles ponen 2009
-    // como fecha ficticia a las de sistema, esas se ignoran).
-    private val firstBoot: Long = realSystemApps
-        .mapNotNull { runCatching { pm.getPackageInfo(it, 0).firstInstallTime }.getOrNull() }
-        .filter { it > 1_262_304_000_000L }   // posterior a 2010
-        .minOrNull() ?: 0L
+    private val system = SystemData.get(pm)
 
     private val originCache = HashMap<String, Origin>()
 
@@ -98,8 +132,7 @@ class Inspector(private val context: Context) {
     // nombre normalizado -> nombre tal cual se ve
     private val systemNames: Map<String, String> by lazy {
         val out = HashMap<String, String>()
-        val system = realSystemApps.toSet()
-        launcherLabels.filterKeys { it in system }.forEach { (pkg, labels) ->
+        launcherLabels.filterKeys { it in system.packages }.forEach { (pkg, labels) ->
             val appLabel = runCatching { pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString() }.getOrNull()
             (labels + listOfNotNull(appLabel)).forEach { label ->
                 val n = normalize(label)
@@ -109,22 +142,9 @@ class Inspector(private val context: Context) {
         out
     }
 
-    // Grupo de equivalencias -> nombre de la app del sistema de ese grupo
-    private val systemGroups: Map<String, String> by lazy {
-        val out = HashMap<String, String>()
-        systemNames.forEach { (n, label) -> SYNONYM_GROUP[n]?.let { out.putIfAbsent(it, label) } }
-        out
-    }
-
-    // Huellas de los certificados con los que están firmadas las apps del sistema
-    // (se calculan una vez: es lo más lento y no cambia mientras la app está abierta)
-    private val systemSigners: Set<String> by lazy {
-        cachedSystemSigners ?: realSystemApps.flatMap { signers(it) }.toSet().also { cachedSystemSigners = it }
-    }
-
     fun isSystem(info: ApplicationInfo): Boolean = origin(info) == Origin.SYSTEM
 
-    fun installedAt(pkg: String): Long = installTime(pkg)
+    fun installedAt(pkg: String): Long = pm.installTime(pkg)
 
     fun inspect(info: ApplicationInfo): Finding? {
         val pkg = info.packageName
@@ -132,38 +152,26 @@ class Inspector(private val context: Context) {
         if (origin == Origin.SYSTEM || pkg == context.packageName || pkg in Patterns.SAFE_PACKAGES) return null
 
         val name = pm.getApplicationLabel(info).toString()
+        val names = (listOf(name) + launcherLabels[pkg].orEmpty()).distinct()
         val (risk, reason) = when (origin) {
             Origin.FAKE_VENDOR -> Risk.ALTO to "Se hace pasar por app del fabricante"
             // Si coincide por varias vías, se queda la de más riesgo
-            else -> listOfNotNull(cloneOf(pkg, name), classifyName(name)).minByOrNull { it.first }
+            else -> listOfNotNull(cloneOf(pkg, names), classifyNames(names)).minByOrNull { it.first }
                 ?: return null
         }
 
-        return Finding(name, pkg, risk, reason, installTime(pkg))
+        // Si el icono se llama distinto, se enseña: es el nombre que ve el cliente
+        val tags = names.drop(1).filter { fold(it) != fold(name) }.map { "Icono: ${shownName(it)}" }
+
+        return Finding(shownName(name), pkg, risk, reason, installedAt(pkg), tags)
     }
 
-    // ¿Se llama igual que una app del sistema sin estar firmada por nadie del sistema?
-    //  - Mismo nombre exacto (Galería = Galería): riesgo alto.
-    //  - Nombre equivalente en otro idioma (Gallery ~ Galería): revisar.
+    // ¿Se llama como una app del sistema sin estar firmada por nadie del sistema?
     // Una app legítima con el mismo nombre (p. ej. el Teléfono de Google instalado
     // desde Play en un Samsung) comparte firma con apps del sistema y no salta.
-    private fun cloneOf(pkg: String, name: String): Pair<Risk, String>? {
-        val names = (listOf(name) + (launcherLabels[pkg] ?: emptyList()))
-            .map { normalize(it) }
-            .filter { it.length >= 3 }
-            .distinct()
-        if (names.isEmpty()) return null
-
-        val exact = names.firstNotNullOfOrNull { systemNames[it] }
-        val similar = if (exact == null) names.firstNotNullOfOrNull { n -> SYNONYM_GROUP[n]?.let { systemGroups[it] } } else null
-        if (exact == null && similar == null) return null
-
-        // Solo se consultan las firmas si hay coincidencia de nombre (es lo más lento)
-        if (signedBySystem(pkg)) return null
-
-        return if (exact != null) Risk.ALTO to "Imita a una app del sistema: \"$exact\""
-        else Risk.MEDIO to "Nombre parecido a una app del sistema: \"$similar\""
-    }
+    // Las firmas solo se consultan si coincide el nombre: es lo más lento.
+    private fun cloneOf(pkg: String, names: List<String>): Pair<Risk, String>? =
+        cloneRisk(names, systemNames)?.takeUnless { signedBySystem(pkg) }
 
     // ¿Quién es realmente esta app?
     private fun origin(info: ApplicationInfo): Origin = originCache.getOrPut(info.packageName) {
@@ -179,41 +187,21 @@ class Inspector(private val context: Context) {
 
         // 3. Tiene prefijo de fabricante: hay que demostrarlo con algo infalsificable
         if (signedBySystem(pkg)) return@getOrPut Origin.SYSTEM
-        val installed = installTime(pkg)
-        if (firstBoot > 0 && installed > 0 && installed - firstBoot < SETUP_WINDOW_MS) return@getOrPut Origin.SYSTEM
+        val installed = installedAt(pkg)
+        if (system.firstBoot > 0 && installed > 0 && installed - system.firstBoot < SETUP_WINDOW_MS) return@getOrPut Origin.SYSTEM
 
-        // 4. Viene de una tienda pero sin la firma del fabricante: el adware también
-        //    está en las tiendas, así que NO se da por buena; se analiza por nombre.
-        if (installer(pkg) in Patterns.TRUSTED_STORES) return@getOrPut Origin.USER
+        // 4. Viene de una tienda, o de otro móvil al cambiar de teléfono, pero sin la firma
+        //    del fabricante: ahí también hay adware, así que NO se da por buena; se analiza
+        //    por nombre.
+        val source = installer(pkg)
+        if (source in Patterns.TRUSTED_STORES || source in Patterns.MIGRATION_TOOLS) return@getOrPut Origin.USER
 
         // 5. Ni firma ni tienda: se está disfrazando
         Origin.FAKE_VENDOR
     }
 
     // ¿La firma alguien que también firma apps del sistema de este móvil?
-    private fun signedBySystem(pkg: String): Boolean = signers(pkg).any { it in systemSigners }
-
-    // Huellas SHA-256 de los certificados que firman una app
-    @Suppress("DEPRECATION")
-    private fun signers(pkg: String): Set<String> = runCatching {
-        val sigs: Array<Signature> = if (Build.VERSION.SDK_INT >= 28) {
-            val info = pm.getPackageInfo(pkg, PackageManager.GET_SIGNING_CERTIFICATES).signingInfo
-            when {
-                info == null -> emptyArray()
-                info.hasMultipleSigners() -> info.apkContentsSigners ?: emptyArray()
-                else -> info.signingCertificateHistory ?: emptyArray()
-            }
-        } else {
-            pm.getPackageInfo(pkg, PackageManager.GET_SIGNATURES).signatures ?: emptyArray()
-        }
-        sigs.map { sha256(it.toByteArray()) }.toSet()
-    }.getOrDefault(emptySet())
-
-    private fun sha256(bytes: ByteArray): String =
-        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
-
-    private fun installTime(pkg: String): Long =
-        runCatching { pm.getPackageInfo(pkg, 0).firstInstallTime }.getOrDefault(0L)
+    private fun signedBySystem(pkg: String): Boolean = pm.signers(pkg).any { it in system.signers }
 
     @Suppress("DEPRECATION")
     private fun installer(pkg: String): String? = runCatching {

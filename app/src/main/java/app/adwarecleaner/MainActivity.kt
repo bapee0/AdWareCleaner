@@ -3,6 +3,7 @@ package app.adwarecleaner
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -30,6 +31,8 @@ class MainActivity : ComponentActivity() {
             scan = vm::scan,
             uninstall = { f, source -> openUninstall(vm.requestOne(f, source)) },
             uninstallAllHigh = { openUninstall(vm.requestAllHigh()) },
+            keep = vm::keep,
+            undoKeep = vm::undoKeep,
             clearHistory = vm::clearHistory,
             writePdf = vm::writePdf,
             openUsageSettings = { Tracker.openSettings(this) },
@@ -55,8 +58,12 @@ class MainActivity : ComponentActivity() {
     // Con EXTRA_RETURN_RESULT, Android avisa cuando ha terminado de desinstalar.
     private fun openUninstall(pkg: String?) {
         if (pkg == null) return
-        uninstaller.launch(
-            Intent(Intent.ACTION_DELETE, Uri.parse("package:$pkg")).putExtra(Intent.EXTRA_RETURN_RESULT, true)
-        )
+        runCatching {
+            uninstaller.launch(
+                Intent(Intent.ACTION_DELETE, Uri.parse("package:$pkg")).putExtra(Intent.EXTRA_RETURN_RESULT, true)
+            )
+        }.onFailure {
+            Toast.makeText(this, "Este móvil no deja abrir el desinstalador", Toast.LENGTH_LONG).show()
+        }
     }
 }

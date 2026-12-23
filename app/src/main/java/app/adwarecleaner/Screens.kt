@@ -113,6 +113,7 @@ data class UiState(
     val trace: List<TraceEntry> = emptyList(),
     val traceMinutes: Int = 15,
     val traceLoading: Boolean = false,
+    val kept: List<RemovedApp> = emptyList(),                // revisadas y conservadas
     val overlays: List<OtherApp> = emptyList(),             // apps que pueden dibujar encima de otras
     val others: List<OtherApp> = emptyList(),               // apps no sospechosas (para "mismo día")
     val sessionStart: Long = System.currentTimeMillis(),     // para contar lo borrado en esta sesión
@@ -122,6 +123,8 @@ class Actions(
     val scan: () -> Unit,
     val uninstall: (Finding, Source) -> Unit,
     val uninstallAllHigh: () -> Unit,
+    val keep: (Finding) -> Unit,
+    val undoKeep: (String) -> Unit,
     val clearHistory: () -> Unit,
     val writePdf: (Uri, String, String) -> Unit,
     val openUsageSettings: () -> Unit,
@@ -254,8 +257,8 @@ private fun DetectScreen(state: UiState, actions: Actions, onGoReport: () -> Uni
 
             if (state.findings.isEmpty()) {
                 item(key = "clean") {
-                    if (removedNow > 0) {
-                        CleanCard(removedNow, onGoReport, Modifier.animateItem())
+                    if (removedNow > 0 || state.kept.isNotEmpty()) {
+                        CleanCard(removedNow, state.kept.size, onGoReport, Modifier.animateItem())
                     } else {
                         EmptyState(
                             title = "Todo limpio",
@@ -278,7 +281,7 @@ private fun DetectScreen(state: UiState, actions: Actions, onGoReport: () -> Uni
             for (g in groups) {
                 item(key = "day-${g.key}") { DayHeader(g, Modifier.animateItem()) }
                 items(g.findings, key = { it.packageName }) { f ->
-                    FindingCard(f, Modifier.animateItem()) { actions.uninstall(it, Source.ESCANEO) }
+                    FindingCard(f, Modifier.animateItem(), onKeep = actions.keep) { actions.uninstall(it, Source.ESCANEO) }
                 }
                 if (g.others.isNotEmpty()) {
                     item(key = "others-${g.key}") {
@@ -295,6 +298,19 @@ private fun DetectScreen(state: UiState, actions: Actions, onGoReport: () -> Uni
                             )
                         }
                     }
+                }
+            }
+
+            if (state.kept.isNotEmpty()) {
+                item(key = "kept") {
+                    AppFold(
+                        title = plural(state.kept.size, "app conservada", "apps conservadas"),
+                        text = "Las has revisado y no cuentan como sospechosas. Salen aparte en el informe.",
+                        apps = state.kept.map { OtherApp(it.name, it.packageName, it.removedAt) },
+                        timePattern = "HH:mm",
+                        modifier = Modifier.animateItem(),
+                        actionLabel = "Deshacer",
+                    ) { actions.undoKeep(it.packageName) }
                 }
             }
         }
@@ -374,7 +390,8 @@ private fun AppFold(
     apps: List<OtherApp>,
     timePattern: String,
     modifier: Modifier = Modifier,
-    onUninstall: (OtherApp) -> Unit,
+    actionLabel: String? = null,          // null = botón "Eliminar"
+    onAction: (OtherApp) -> Unit,
 ) {
     var open by rememberSaveable { mutableStateOf(false) }
     val shape = RoundedCornerShape(16.dp)
@@ -438,7 +455,8 @@ private fun AppFold(
                             )
                         }
                         Spacer(Modifier.width(8.dp))
-                        DeleteButton(false) { onUninstall(o) }
+                        if (actionLabel == null) DeleteButton(false) { onAction(o) }
+                        else TextButton(onClick = { onAction(o) }) { Text(actionLabel, color = Accent) }
                     }
                 }
             }
@@ -446,9 +464,9 @@ private fun AppFold(
     }
 }
 
-// Aparece cuando ya no queda nada y en esta sesión se ha borrado algo
+// Aparece cuando ya no queda nada por revisar
 @Composable
-private fun CleanCard(removed: Int, onReport: () -> Unit, modifier: Modifier = Modifier) {
+private fun CleanCard(removed: Int, kept: Int, onReport: () -> Unit, modifier: Modifier = Modifier) {
     val shape = RoundedCornerShape(20.dp)
     Column(
         modifier
@@ -462,7 +480,10 @@ private fun CleanCard(removed: Int, onReport: () -> Unit, modifier: Modifier = M
         Text("¡Móvil limpio!", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Black, color = Ok)
         Spacer(Modifier.height(4.dp))
         Text(
-            plural(removed, "app eliminada", "apps eliminadas") + " en esta sesión",
+            listOfNotNull(
+                if (removed > 0) plural(removed, "app eliminada", "apps eliminadas") + " en esta sesión" else null,
+                if (kept > 0) plural(kept, "revisada y conservada", "revisadas y conservadas") else null,
+            ).joinToString(" · "),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
@@ -512,6 +533,25 @@ private fun Hero(state: UiState, high: Int, medium: Int, onScan: () -> Unit) {
         state.scanning -> "Revisando las apps instaladas por el usuario"
         !state.hasScanned -> "Pulsa escanear para buscar adware en este móvil"
         else -> "Último análisis a las ${state.lastScan.fmt("HH:mm:ss")}"
+    }
+
+    // Con resultados, cabecera pequeña para que la lista quede a la vista
+    if (state.hasScanned && !state.scanning && !clean) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(96.dp), contentAlignment = Alignment.Center) {
+                Radar(color, scanning = false, done = true, Modifier.fillMaxSize())
+                Image(painterResource(R.drawable.ic_logo), contentDescription = null, Modifier.size(66.dp))
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = color)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            IconButton(onClick = onScan) {
+                Icon(painterResource(R.drawable.ic_refresh), contentDescription = "Volver a escanear")
+            }
+        }
+        return
     }
 
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -576,7 +616,7 @@ private fun Radar(color: Color, scanning: Boolean, done: Boolean, modifier: Modi
     )
 
     Canvas(modifier) {
-        val stroke = 7.dp.toPx()
+        val stroke = size.minDimension * 0.028f   // 7 dp en el tamaño grande
         val r = size.minDimension / 2 - stroke * 2
         val arcTopLeft = Offset(center.x - r, center.y - r)
         val arcSize = Size(r * 2, r * 2)
@@ -645,7 +685,7 @@ private fun StatTile(label: String, value: Int, color: Color, modifier: Modifier
 }
 
 @Composable
-private fun FindingCard(f: Finding, modifier: Modifier = Modifier, onUninstall: (Finding) -> Unit) {
+private fun FindingCard(f: Finding, modifier: Modifier = Modifier, onKeep: (Finding) -> Unit, onUninstall: (Finding) -> Unit) {
     val riskColor = if (f.risk == Risk.ALTO) RiskHigh else RiskMedium
     Card(
         modifier = modifier,
@@ -660,7 +700,7 @@ private fun FindingCard(f: Finding, modifier: Modifier = Modifier, onUninstall: 
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text(
-                            f.name.ifBlank { "(sin nombre)" },
+                            f.name,
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -683,11 +723,15 @@ private fun FindingCard(f: Finding, modifier: Modifier = Modifier, onUninstall: 
                 Spacer(Modifier.height(12.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        if (f.installedAt > 0) "Instalada a las ${f.installedAt.fmt("HH:mm")}" else "",
+                        if (f.installedAt > 0) "A las ${f.installedAt.fmt("HH:mm")}" else "",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.weight(1f),
                     )
+                    TextButton(onClick = { onKeep(f) }) {
+                        Text("Conservar", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Spacer(Modifier.width(4.dp))
                     DeleteButton(f.risk == Risk.ALTO) { onUninstall(f) }
                 }
             }

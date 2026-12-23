@@ -27,21 +27,21 @@ Limpiar un móvil así a mano significa entrar en **Ajustes > Aplicaciones** y r
 
 | Pestaña | Qué hace |
 |---|---|
-| **Detectar** | Escanea las apps instaladas por el usuario y muestra las sospechosas, clasificadas por riesgo y **agrupadas por día de instalación**, porque el adware suele llegar en cadena. En cada día muestra también las otras apps instaladas esa misma jornada, por si alguna de la cadena se ha escapado del filtro. Permite eliminarlas una a una o todas las de riesgo alto seguidas, y cuando el móvil queda limpio ofrece generar el informe directamente. |
+| **Detectar** | Escanea las apps instaladas por el usuario y muestra las sospechosas, clasificadas por riesgo y **agrupadas por día de instalación**, porque el adware suele llegar en cadena. En cada día muestra también las otras apps instaladas esa misma jornada, por si alguna de la cadena se ha escapado del filtro. Permite eliminarlas una a una o todas las de riesgo alto seguidas, y **conservar** las que sean legítimas. Cuando no queda nada por revisar, ofrece generar el informe directamente. |
 | **Rastrear** | Modo *"¿quién ha sido?"*: línea de tiempo de las apps que han abierto pantallas en los últimos 15 min, 1 h o 24 h. Si acaba de salir un anuncio, la app que lo lanzó suele aparecer arriba del todo, aunque tenga un nombre inocente. También lista las apps que pueden dibujar encima de otras, porque los anuncios mostrados así no salen en la línea de tiempo. |
 | **Historial** | Registro de todas las apps eliminadas con la herramienta, con fecha, hora y cómo se encontraron (Escaneo, Rastreo o Manual). |
-| **Informe** | Genera un PDF con los datos del dispositivo, las apps eliminadas (indicando cómo se encontró cada una) y las pendientes de revisar, listo para entregar al cliente. |
+| **Informe** | Genera un PDF con los datos del dispositivo, las apps eliminadas (indicando cómo se encontró cada una), las pendientes y las revisadas y conservadas, listo para entregar al cliente. |
 
 ## Cómo detecta
 
-La detección replica el método manual de un técnico: **buscar palabras clave en el nombre visible** de las apps.
+La detección replica el método manual de un técnico: **buscar palabras clave en el nombre visible** de las apps. Se mira tanto el nombre que sale en Ajustes como el del icono, porque algunas usan uno inocente en el primero y el gancho en el segundo.
 
-- **Riesgo alto**: nombres que contienen *clean*, *clear*, *boost*, *junk*, *cooler*, *limpia*, *acelera*, o que empiezan por *#*.
+- **Riesgo alto**: nombres que contienen *clean*, *clear*, *boost*, *junk*, *cooler*, *limpia*, *acelera*, que empiezan por *#* o que están en blanco.
 - **Revisar**: *pdf*, *qr*, *scanner*, *escáner*, *linterna*, *reader*, *document*, *recovery*, *recupera*... categorías donde abunda el adware pero también hay apps legítimas.
 
 Además destapa dos trucos habituales, comprobando **firmas digitales** en lugar de nombres:
 
-- **Clones de apps del sistema**: la típica segunda "Galería" o "Teléfono" idéntica a la original. Si una app de usuario se llama igual que una app del sistema y no está firmada por ningún desarrollador del sistema, se marca como clon. La original nunca aparece, y una app legítima del mismo nombre (por ejemplo, el Teléfono de Google instalado desde Play) tampoco, porque comparte firma con apps del sistema. También detecta nombres equivalentes en otro idioma, como una "Gallery" falsa en un móvil en español.
+- **Clones de apps del sistema**: la típica segunda "Galería" o "Teléfono" idéntica a la original. Si una app de usuario se llama igual que una app del sistema y no está firmada por ningún desarrollador del sistema, se marca como clon. La original nunca aparece, y una app legítima del mismo nombre (por ejemplo, el Teléfono de Google instalado desde Play) tampoco, porque comparte firma con apps del sistema. También detecta nombres equivalentes en otro idioma, como una "Gallery" falsa en un móvil en español. Los nombres muy comunes (Calculadora, Notas...) salen en *Revisar*, porque también los usan apps legítimas.
 - **Suplantación de fabricante**: apps que usan un nombre de paquete de fabricante (com.google, com.miui, com.samsung...) para pasar desapercibidas sin estar firmadas por él ni haber venido con el móvil.
 
 Para evitar ruido:
@@ -82,7 +82,7 @@ git clone https://github.com/bapee0/AdWareCleaner.git
 
 Ábrelo en Android Studio, espera a que sincronice Gradle y pulsa **Run**. Para generar un APK instalable: **Build > Generate Signed App Bundle or APK > APK > release**.
 
-Cada cambio se compila y se prueba solo con GitHub Actions.
+GitHub Actions compila cada cambio, pasa los tests y prueba la app en un emulador con apps señuelo.
 
 ## Estructura
 
