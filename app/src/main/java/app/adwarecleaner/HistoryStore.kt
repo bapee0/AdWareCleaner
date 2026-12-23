@@ -42,6 +42,11 @@ class HistoryStore(context: Context) {
 
     fun saveRequested(list: List<RemovedApp>) = write(KEY_REQUESTED, list)
 
+    // Apps marcadas como legítimas con "Conservar". removedAt es el momento de la decisión.
+    fun loadKept(): List<RemovedApp> = read(KEY_KEPT)
+
+    fun saveKept(list: List<RemovedApp>) = write(KEY_KEPT, list)
+
     private fun read(key: String): List<RemovedApp> {
         val arr = runCatching { JSONArray(prefs.getString(key, null) ?: "[]") }.getOrNull() ?: return emptyList()
         // Una entrada estropeada se salta; no se pierde el resto
@@ -80,5 +85,6 @@ class HistoryStore(context: Context) {
     private companion object {
         const val KEY = "items"
         const val KEY_REQUESTED = "requested"
+        const val KEY_KEPT = "kept"
     }
 }

@@ -39,9 +39,14 @@ object Tracker {
     }
 
     fun openSettings(context: Context) {
-        context.startActivity(
-            Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        )
+        // Si el fabricante ha quitado esa pantalla, se abren los Ajustes generales
+        runCatching {
+            context.startActivity(
+                Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }.onFailure {
+            context.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
     }
 
     // Ficha de esta app en Ajustes: ahí está "Permitir ajustes restringidos" (Android 15+)
@@ -100,6 +105,11 @@ object Tracker {
         val inspector = Inspector(context)
         val cache = HashMap<String, Finding?>()
 
+        // Los límites van por separado: las apps del sistema (casi siempre ocultas) no
+        // deben dejar fuera a las del usuario
+        var userLeft = 200
+        var systemLeft = 100
+
         return raw.asReversed()                         // más reciente primero
             .filter { it.first != context.packageName } // nosotros no
             .mapNotNull { (pkg, time) ->
@@ -107,8 +117,8 @@ object Tracker {
                     ?: return@mapNotNull null           // ya desinstalada
                 val system = inspector.isSystem(info)
                 val finding = if (system) null else cache.getOrPut(pkg) { inspector.inspect(info) }
-                TraceEntry(pkg, pm.getApplicationLabel(info).toString(), time, system, finding)
+                TraceEntry(pkg, shownName(pm.getApplicationLabel(info).toString()), time, system, finding)
             }
-            .take(100)
+            .filter { if (it.isSystem) systemLeft-- > 0 else userLeft-- > 0 }
     }
 }

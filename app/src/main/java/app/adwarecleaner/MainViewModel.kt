@@ -21,7 +21,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val context: Application get() = getApplication()
     private val store = HistoryStore(app)
 
-    var state by mutableStateOf(UiState(history = store.load()))
+    var state by mutableStateOf(UiState(history = store.load(), kept = store.loadKept()))
         private set
 
     // Cola para "Eliminar todas las de riesgo alto"
@@ -58,8 +58,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         scanJob = viewModelScope.launch {
             val result = withContext(Dispatchers.Default) { Scanner.scan(context) }
             delay(minMillis)
+            // Las conservadas no cuentan como sospechosas; si ya no están, se olvidan
+            val found = result.findings.map { it.packageName }.toSet()
+            val kept = store.loadKept().filter { it.packageName in found }
+            store.saveKept(kept)
+            val keptPackages = kept.map { it.packageName }.toSet()
             state = state.copy(
-                findings = result.findings,
+                findings = result.findings.filter { it.packageName !in keptPackages },
+                kept = kept,
                 scannedCount = result.scannedCount,
                 others = result.others,
                 lastScan = System.currentTimeMillis(),
@@ -67,6 +73,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 scanning = false,
             )
         }
+    }
+
+    // ---------- Conservar ----------
+
+    fun keep(f: Finding) {
+        val item = RemovedApp(f.name, f.packageName, f.risk, f.reason, System.currentTimeMillis())
+        val kept = store.loadKept().filter { it.packageName != f.packageName } + item
+        store.saveKept(kept)
+        state = state.copy(kept = kept, findings = state.findings.filter { it.packageName != f.packageName })
+    }
+
+    fun undoKeep(pkg: String) {
+        val kept = store.loadKept().filter { it.packageName != pkg }
+        store.saveKept(kept)
+        state = state.copy(kept = kept)
+        rescan()
     }
 
     // ---------- Rastreo ----------
@@ -129,8 +151,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 if (!Scanner.isInstalled(context, item.packageName)) {
                     store.saveRequested(store.loadRequested() - item)
                     store.add(item.copy(removedAt = System.currentTimeMillis()))
+                    val kept = store.loadKept().filter { it.packageName != item.packageName }
+                    store.saveKept(kept)
                     state = state.copy(
                         history = store.load(),
+                        kept = kept,
                         findings = state.findings.filter { it.packageName != item.packageName },
                         others = state.others.filter { it.packageName != item.packageName },
                         trace = state.trace.filter { it.packageName != item.packageName },
@@ -153,7 +178,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun writePdf(uri: Uri, client: String, notes: String) {
-        val data = ReportData(client, notes, state.history, state.findings, state.hasScanned)
+        val data = ReportData(client, notes, state.history, state.findings, state.kept, state.hasScanned)
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) { runCatching { PdfReport.write(context, uri, data) } }
             val message = result.exceptionOrNull()?.let { "Error al generar el PDF: ${it.message}" } ?: "Informe guardado"

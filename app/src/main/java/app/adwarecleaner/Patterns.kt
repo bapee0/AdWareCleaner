@@ -60,6 +60,17 @@ object Patterns {
         listOf("correo", "email", "mail"),
         listOf("musica", "music"),
         listOf("notas", "notes"),
+        listOf("tiempo", "weather", "clima", "eltiempo"),
+        listOf("grabadora", "recorder", "voicerecorder", "grabadoradevoz"),
+        listOf("radio", "fmradio", "radiofm"),
+        listOf("brujula", "compass"),
+    )
+
+    // Grupos de la tabla anterior con nombres muy comunes: muchas apps legítimas se
+    // llaman así, de modo que una coincidencia sale en "Revisar" y no en "Alto".
+    val COMMON_SYSTEM_NAMES = setOf(
+        "calculadora", "reloj", "calendario", "archivos", "navegador", "correo",
+        "musica", "notas", "tiempo", "grabadora", "radio", "brujula",
     )
 
     // Prefijos: solo cuentan si el NOMBRE VISIBLE empieza por ellos (riesgo alto).
@@ -94,6 +105,18 @@ object Patterns {
         "com.huawei.appmarket",                  // AppGallery
         "com.heytap.market", "com.oppo.market",  // OPPO / Realme
         "com.bbk.appstore",                      // vivo
+    )
+
+    // Herramientas para pasar apps de un móvil a otro. Lo que instalan no se marca como
+    // suplantación de fabricante, pero se analiza por nombre como cualquier otra.
+    val MIGRATION_TOOLS = setOf(
+        "com.sec.android.easyMover",             // Samsung Smart Switch
+        "com.miui.huanji",                       // Xiaomi Mi Mover
+        "com.hicloud.android.clone",             // Huawei Phone Clone
+        "com.coloros.backuprestore",             // OPPO / Realme Clone Phone
+        "com.oneplus.backuprestore",             // OnePlus Switch
+        "com.vivo.easyshare",                    // vivo EasyShare
+        "com.google.android.apps.restore",       // Copia de Google al estrenar móvil
     )
 
     // Apps legítimas que nunca se marcan aunque coincidan con algo de arriba.

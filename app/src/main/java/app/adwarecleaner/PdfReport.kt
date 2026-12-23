@@ -20,6 +20,7 @@ data class ReportData(
     val notes: String,
     val removed: List<RemovedApp>,
     val pending: List<Finding>,
+    val kept: List<RemovedApp>,
     val scanned: Boolean,
 )
 
@@ -147,6 +148,19 @@ private class ReportWriter(
             )
         }
 
+        if (data.kept.isNotEmpty()) {
+            section("Revisadas y conservadas (${data.kept.size})")
+            table(
+                headers = listOf("Nombre", "Paquete", "Estado", "Revisada"),
+                rows = data.kept.sortedBy { it.removedAt }.map {
+                    TRow(listOf(it.name, it.packageName, "Conservada", it.removedAt.fmt("dd/MM HH:mm")), c2 = green)
+                }
+            )
+            ensure(12f)
+            canvas.drawText("El técnico las ha revisado y ha decidido no eliminarlas.", m, y, pSmall)
+            y += 12f
+        }
+
         if (data.notes.isNotBlank()) {
             section("Notas")
             paragraph(data.notes)
@@ -181,7 +195,12 @@ private class ReportWriter(
             data.pending.size == 1 -> "1 pendiente de revisar"
             else -> "${data.pending.size} pendientes de revisar"
         }
-        kv("Resultado", (if (removed == 1) "1 eliminada" else "$removed eliminadas") + " · " + pending)
+        val keptText = when (data.kept.size) {
+            0 -> ""
+            1 -> " · 1 conservada"
+            else -> " · ${data.kept.size} conservadas"
+        }
+        kv("Resultado", (if (removed == 1) "1 eliminada" else "$removed eliminadas") + " · " + pending + keptText)
         y += 6f
     }
 
@@ -208,10 +227,11 @@ private class ReportWriter(
     }
 
     private fun paragraph(s: String) {
-        val maxW = w - m * 2
+        val maxW = w - m * 2 - 8f   // el mismo margen que usa fit(), para no recortar nada
         s.split("\n").forEach { raw ->
             var current = ""
-            raw.split(" ").forEach { word ->
+            // Las palabras más largas que la línea (p. ej. un enlace) se parten
+            raw.split(" ").flatMap { splitLong(it, maxW) }.forEach { word ->
                 val next = if (current.isEmpty()) word else "$current $word"
                 if (pBody.measureText(next) > maxW && current.isNotEmpty()) {
                     line(current)
@@ -222,6 +242,17 @@ private class ReportWriter(
             }
             line(current)
         }
+    }
+
+    private fun splitLong(word: String, maxW: Float): List<String> {
+        val parts = ArrayList<String>()
+        var rest = word
+        while (pBody.measureText(rest) > maxW) {
+            val n = pBody.breakText(rest, true, maxW, null).coerceAtLeast(1)
+            parts.add(rest.take(n))
+            rest = rest.drop(n)
+        }
+        return parts + rest
     }
 
     // Fila de tabla: 4 celdas; c2/c3 = color (en negrita) de la 3ª y 4ª columna
