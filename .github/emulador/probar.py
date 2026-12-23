@@ -134,7 +134,12 @@ tocar("Generar informe para el cliente"); time.sleep(1); foto("5-informe")
 tocar("Cliente (opcional)")
 adb("shell input text Prueba"); adb("shell input keyevent BACK"); time.sleep(1)
 tocar("Notas (opcional)")
-adb("shell input text " + "%s".join(["abcdefg%d" % (i % 10) for i in range(60)])); adb("shell input keyevent BACK"); time.sleep(1)
+palabras = [f"palabra{i}" for i in range(40)]
+for i in range(0, 40, 5):
+    adb("shell input text " + "%s".join(palabras[i:i + 5]) + "%s"); time.sleep(2)
+escritas = re.findall(r"palabra\d+", " ".join(textos()))
+ok(len(escritas) == 40, "las notas se escriben enteras")
+adb("shell input keyevent BACK"); time.sleep(1)
 tocar("Generar PDF"); time.sleep(4)
 tocar("SAVE", vueltas=1); time.sleep(5)
 pdf = adb("shell ls /sdcard/Download/ | grep informe_adware").split("\n")[0].strip()
@@ -142,7 +147,7 @@ adb(f"pull /sdcard/Download/{pdf} {OUT}/informe.pdf")
 txt = subprocess.run(["pdftotext", "-layout", f"{OUT}/informe.pdf", "-"], capture_output=True, text=True).stdout
 print(txt)
 ok("Apps eliminadas (5)" in txt and "Revisadas y conservadas (1)" in txt, "el PDF tiene las dos tablas")
-ok(len(re.findall(r"abcdefg\d", txt)) == 60, "las notas del PDF salen completas")
+ok(re.findall(r"palabra\d+", txt) == palabras, "las notas del PDF salen completas")
 
 log = adb("logcat -d -s AndroidRuntime:E")
 ok("FATAL" not in log, "sin cierres inesperados")

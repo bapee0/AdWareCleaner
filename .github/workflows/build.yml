@@ -56,3 +56,17 @@ jobs:
         with:
           name: capturas
           path: /tmp/capturas
+      - name: temporal
+        if: always()
+        run: |
+          sudo apt-get install -y -qq python3-pil >/dev/null
+          cd /tmp/capturas && pdftoppm -r 60 -png informe.pdf 6-pdf; ls
+          python3 -c "
+          import glob,io,base64
+          from PIL import Image
+          L=[Image.open(f).convert('RGB') for f in sorted(glob.glob('*.png'))]
+          L=[i.resize((int(i.width*640/i.height),640)) for i in L]
+          W=Image.new('RGB',(sum(i.width+8 for i in L),640),'white');x=0
+          for i in L: W.paste(i,(x,0));x+=i.width+8
+          b=io.BytesIO();W.save(b,'JPEG',quality=70);d=base64.b64encode(b.getvalue()).decode()
+          for k in range(0,len(d),3000): print('IMG:'+d[k:k+3000])"
